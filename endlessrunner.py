@@ -3,131 +3,178 @@ import time
 import random
 import os
 
-# --- 1. ENGINE & FILE I/O ---
+# --- 1. ENGINE & DATA ---
 screen = turtle.Screen()
 screen.setup(800, 600)
 screen.bgcolor("#0b090a")
-screen.title("SHADOW RUNNER: OVERDRIVE")
 screen.tracer(0)
 
-def load_hi():
-    if os.path.exists("runner_save.txt"):
-        with open("runner_save.txt", "r") as f:
-            try: return int(f.read())
-            except: return 0
-    return 0
+# --- 2. CHARACTER SELECTOR ---
+# We use a simple text input to define player stats
+selection = screen.textinput("CHARACTER SELECT", "1: Scout (Fast, 3 Dashes)\n2: Titan (Slow, Shield Starts Active)")
 
-# Game Constants
+if selection == "1":
+    P_COLOR, P_SPEED, MAX_DASH = "#00f5d4", 9, 3
+else:
+    P_COLOR, P_SPEED, MAX_DASH = "#7209b7", 5, 1
+
+# Game State
 GRAVITY = -1.2
-BASE_SCROLL = 5
+BASE_SCROLL = 6
 scroll_speed = BASE_SCROLL
 score = 0
-hi_score = load_hi()
+level = 1
 game_on = True
 
+# Power-up & Physics State
+shield_active = (selection == "2")
+shield_timer = 500 if shield_active else 0
+dash_charges = MAX_DASH
+coyote_frames = 0
+
+# Boss State
+boss_hp = 50
+boss_direction = 1
+
 # Object Pools
-platforms, coins, hazards = [], [], []
+platforms, hazards, stars, mountains = [], [], [], []
 
-# --- 2. CLASS ARCHITECTURE ---
-class Block(turtle.Turtle):
+# --- 3. THE WORLD CLASSES ---
+class Sprite(turtle.Turtle):
+    def __init__(self, shape, color, x, y):
+        super().__init__(shape=shape)
+        self.penup(); self.color(color); self.goto(x, y)
+
+class Block(Sprite):
     def __init__(self, x, y, w):
-        super().__init__(shape="square")
-        self.penup(); self.color("#660708")
-        self.shapesize(1, w/20); self.goto(x, y)
-        self.w = w; platforms.append(self)
+        super().__init__("square", "#660708", x, y)
+        self.shapesize(1, w/20); self.w = w
+        platforms.append(self)
 
-class Hazard(turtle.Turtle): # SPIKES
+class Hazard(Sprite):
     def __init__(self, x, y):
-        super().__init__(shape="triangle")
-        self.penup(); self.color("#ff4d6d")
-        self.setheading(90); self.goto(x, y + 20)
-        hazards.append(self)
+        super().__init__("triangle", "#ff4d6d", x, y + 20)
+        self.setheading(90); hazards.append(self)
 
-class Coin(turtle.Turtle):
-    def __init__(self, x, y):
-        super().__init__(shape="circle")
-        self.penup(); self.color("#ffb703")
-        self.shapesize(0.7, 0.7); self.goto(x, y + 35)
-        coins.append(self)
-
-# --- 3. THE PLAYER (With Dash Logic) ---
-player = turtle.Turtle(shape="square")
-player.color("#e5383b"); player.penup(); player.goto(-100, 0)
+# --- 4. THE ACTORS ---
+player = Sprite("square", P_COLOR, -150, 0)
 player.dy = 0; player.dx = 0; player.dash_cooldown = 0
 
+boss = Sprite("square", "#9b2226", 1000, 150)
+boss.shapesize(5, 8); boss.active = False
+
+# Setup Parallax Background
+for i in range(5):
+    m = Sprite("triangle", "#1a0602", i * 300 - 400, -100)
+    m.shapesize(15, 20); mountains.append(m)
+
+for _ in range(25):
+    s = Sprite("circle", "white", random.randint(-400, 400), random.randint(-300, 300))
+    s.shapesize(0.1, 0.1); stars.append(s)
+
+# --- 5. INPUTS ---
 def jump():
-    if player.dy == 0: player.dy = 17
+    global coyote_frames
+    if coyote_frames > 0:
+        player.dy = 16; coyote_frames = 0
 
 def dash():
-    if player.dash_cooldown == 0:
-        player.setx(player.xcor() + 120)
-        player.dash_cooldown = 50 # Frames until next dash
-
-def move_r(): player.dx = 7
-def move_l(): player.dx = -7
-def stop(): player.dx = 0
+    global dash_charges
+    if dash_charges > 0:
+        player.setx(player.xcor() + 120); dash_charges -= 1
+        if dash_charges == 0: player.dash_cooldown = 80
 
 screen.listen()
 screen.onkeypress(jump, "space")
 screen.onkeypress(dash, "Shift_L")
-screen.onkeypress(move_r, "Right"); screen.onkeypress(move_l, "Left")
-screen.onkeyrelease(stop, "Right"); screen.onkeyrelease(stop, "Left")
+screen.onkeypress(lambda: setattr(player, 'dx', P_SPEED), "Right")
+screen.onkeypress(lambda: setattr(player, 'dx', -P_SPEED), "Left")
+screen.onkeyrelease(lambda: setattr(player, 'dx', 0), "Right")
+screen.onkeyrelease(lambda: setattr(player, 'dx', 0), "Left")
 
-# Start Terrain
-Block(0, -200, 500)
+Block(0, -200, 600)
 
-# --- 4. MAIN GAME LOOP ---
+# --- 6. MAIN LOOP ---
 ui = turtle.Turtle(); ui.hideturtle(); ui.penup(); ui.color("white")
 
 while game_on:
-    scroll_speed = BASE_SCROLL + (score // 1500)
-    if player.dash_cooldown > 0: player.dash_cooldown -= 1
+    # A. LEVEL SCALING
+    scroll_speed = BASE_SCROLL + (score // 4000)
+    if score > 8000 and level == 1: 
+        level = 2; screen.bgcolor("#1a1a2e") # Change world look
+    
+    # B. PARALLAX ENGINE
+    for s in stars:
+        s.setx(s.xcor() - (scroll_speed * 0.05))
+        if s.xcor() < -400: s.setx(400)
+    for m in mountains:
+        m.setx(m.xcor() - (scroll_speed * 0.15))
+        if m.xcor() < -600: m.setx(600)
 
-    # World Movement
-    for obj in platforms + coins + hazards:
-        obj.setx(obj.xcor() - scroll_speed)
+    # C. BOSS TRIGGER
+    if score > 5000 and not boss.active:
+        boss.active = True; boss.goto(800, 150)
 
-    # Procedural Generation
-    if platforms[-1].xcor() < 400:
-        nx, ny, nw = 850, random.randint(-180, 60), random.randint(150, 400)
-        Block(nx, ny, nw)
-        if random.random() < 0.6: Coin(nx, ny)
-        if random.random() < 0.3: Hazard(nx + random.randint(-50, 50), ny)
-
-    # Physics & Collision
+    # D. COYOTE TIME & GRAVITY
+    if coyote_frames > 0: coyote_frames -= 1
     player.dy += GRAVITY
     player.sety(player.ycor() + player.dy)
     player.setx(player.xcor() + player.dx)
 
-    # AABB Platform Collision
-    for p in platforms:
-        if abs(player.xcor() - p.xcor()) < (p.w/2 + 15):
-            if player.ycor() - 15 < p.ycor() + 10 and player.dy < 0:
-                player.sety(p.ycor() + 20); player.dy = 0
-
-    # Coin & Spike Collision
-    for c in coins[:]:
-        if player.distance(c) < 35:
-            c.hideturtle(); coins.remove(c); score += 500
+    # E. COLLISION (AABB)
     
-    for h in hazards:
-        if player.distance(h) < 25: game_on = False
+    on_platform = False
+    for p in platforms[:]:
+        p.setx(p.xcor() - scroll_speed)
+        if abs(player.xcor() - p.xcor()) < (p.w/2 + 15):
+            if player.ycor() - 15 < p.ycor() + 10 and player.dy <= 0:
+                if player.ycor() > p.ycor():
+                    player.sety(p.ycor() + 20); player.dy = 0
+                    on_platform = True; coyote_frames = 10 
+        if p.xcor() < -600: p.hideturtle(); platforms.remove(p)
 
-    # Death Checks
-    if player.ycor() < -320 or player.xcor() < -395: game_on = False
+    # F. HAZARDS & BOSS LOGIC
+    for h in hazards[:]:
+        h.setx(h.xcor() - scroll_speed)
+        if player.distance(h) < 28:
+            if not shield_active: game_on = False
+        if h.xcor() < -500: h.hideturtle(); hazards.remove(h)
 
-    # UI Update
+    if boss.active:
+        boss.sety(boss.ycor() + (boss_direction * 3))
+        if abs(boss.ycor()) > 220: boss_direction *= -1
+        if boss.xcor() > 250: boss.setx(boss.xcor() - 1)
+        
+        if player.distance(boss) < 85:
+            if shield_active:
+                boss_hp -= 1; player.dy = 18 # Bounce
+            else: game_on = False
+        if boss_hp <= 0: boss.active = False; boss.hideturtle(); score += 10000
+
+    # G. PROCEDURAL GENERATION
+    if not boss.active and (not platforms or platforms[-1].xcor() < 400):
+        nx, ny = 800, random.randint(-180, 50)
+        Block(nx, ny, random.randint(200, 450))
+        if random.random() < 0.3: Hazard(nx, ny)
+
+    # H. DASH RECHARGE & SHIELD
+    if player.dash_cooldown > 0:
+        player.dash_cooldown -= 1
+        if player.dash_cooldown == 0: dash_charges = MAX_DASH
+    
+    if shield_active:
+        shield_timer -= 1
+        player.alpha = 0.5 # Logic for flicker
+        if shield_timer <= 0: shield_active = False; player.color(P_COLOR)
+
+    # I. UI & DEATH
     score += 1
     ui.clear(); ui.goto(-370, 260)
-    ui.write(f"SCORE: {score}  HI: {hi_score}  DASH: {'OK' if player.dash_cooldown==0 else 'WAIT'}", font=("Courier", 14, "bold"))
+    ui.write(f"LVL {level} | SCORE: {score} | DASH: {dash_charges}", font=("Courier", 14, "bold"))
+    
+    if player.ycor() < -350 or player.xcor() < -410: game_on = False
+    screen.update(); time.sleep(0.015)
 
-    screen.update()
-    time.sleep(0.015)
-
-# --- 5. GAME OVER & SAVE ---
-if score > hi_score:
-    with open("runner_save.txt", "w") as f: f.write(str(score))
-
-ui.goto(0, 0); ui.write(f"GAME OVER\nFINAL: {score}", align="center", font=("Courier", 30, "bold"))
-screen.update()
-screen.exitonclick()
+# --- 7. FINALE ---
+ui.goto(0, 0); ui.write("LEGENDARY RUN ENDED", align="center", font=("Courier", 32, "bold"))
+screen.update(); time.sleep(2); screen.exitonclick()
